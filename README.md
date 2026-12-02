@@ -37,7 +37,12 @@ Three ways to run it:
 - [Scripts](#scripts)
 - [Testing](#testing)
 - [Project structure](#project-structure)
+- [Security](#security)
+- [Deployment](#deployment)
+- [Configuration](#configuration)
+- [Extending the project](#extending-the-project)
 - [Future improvements](#future-improvements)
+- [Further documentation](#further-documentation)
 
 ---
 
@@ -418,6 +423,57 @@ policytrack/
 
 ---
 
+## Security
+
+The API is built so that data access is enforced by the database as well as by the application code:
+
+- **Row-Level Security.** `backend/db/schema.sql` enables PostgreSQL Row-Level Security, and the API connects as a non-owner role (`APP_DB_ROLE`) so the policies apply. Migrations and seeding use a separate owner connection.
+- **Passwords** are hashed with **bcrypt**.
+- **Tokens** are signed JWTs (HS256) that expire after `JWT_EXPIRE_MINUTES` (default 12 hours); invalid or expired tokens get a 401.
+- **Role checks** are applied per route (`require_role`) on top of the row-level policies.
+- **CORS** is an allow-list from `CORS_ORIGINS`, not a wildcard.
+- **Headers:** the API sends `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY`; the web container's nginx also sends `Referrer-Policy: strict-origin-when-cross-origin`.
+- **Audit log:** sensitive actions are recorded through `backend/app/core/audit.py`.
+- **Secrets** come from the environment. The built-in default `JWT_SECRET` (`change-me-in-production`) is only for local use and **must be replaced**; the deploy workflow reads it from Google Secret Manager.
+- **Not implemented:** login rate limiting or account lockout.
+
+## Deployment
+
+`docker-compose.yml` starts the whole stack: PostgreSQL 16, a one-shot `migrate` service (migrations and seed data), the API on port 8000 and the web app (nginx) on port 8080.
+
+
+```bash
+docker compose up --build
+# Web → http://localhost:8080   API → http://localhost:8000/docs
+```
+
+**CI** (`.github/workflows/ci.yml`) runs the backend tests, builds the frontend and runs the Playwright end-to-end tests against the running stack.
+
+**Cloud Run:** `.github/workflows/deploy.yml` builds the images and deploys the API and web app to Google Cloud Run. It is a manual workflow (`workflow_dispatch`) that needs these repository secrets: `GCP_PROJECT_ID`, `GCP_REGION`, `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`, and Secret Manager entries `policytrack-database-url` and `policytrack-jwt-secret`.
+
+## Configuration
+
+Settings are read from environment variables in `backend/app/core/config.py` (see `.env.example`).
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL`, `ADMIN_DATABASE_URL` | local PostgreSQL | Runtime (non-owner) and migration (owner) connections |
+| `APP_DB_ROLE` / `APP_DB_PASSWORD` | `policytrack_app` | Role the API connects as, so Row-Level Security applies |
+| `WORKER_DB_ROLE` / `WORKER_DB_PASSWORD` | `policytrack_worker` | Role the background worker connects as |
+| `JWT_SECRET` | `change-me-in-production` | Signing key for access tokens. **Must be replaced** |
+| `JWT_EXPIRE_MINUTES` | `720` | Token lifetime (12 hours) |
+| `CORS_ORIGINS` | `http://localhost:5173` | Comma-separated allowed origins |
+| `REDIS_URL` | `redis://localhost:6379/0` | Celery broker |
+| `CELERY_EAGER` | `false` | Run tasks inline (used in tests) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM` | unset / `587` | Optional email delivery. Without SMTP, emails are recorded in the `email_outbox` table |
+| `APP_URL` | `http://localhost:8080` | Base URL used in links |
+
+## Extending the project
+
+- **New API area:** add a router module under `backend/app/routers/` and include it in `backend/app/main.py`.
+- **New table:** add it to `backend/db/schema.sql` together with its Row-Level Security policy, then cover it in `backend/tests/`.
+- **New screen:** add a feature under `frontend/src/` and a Playwright test under `frontend/e2e/`.
+
 ## Future improvements
 
 1. **WebSockets or Server-Sent Events** for instant notifications instead of polling.
@@ -428,3 +484,9 @@ policytrack/
 6. **SSO (SAML/OIDC)** for larger organizations.
 7. **Rate limiting** and refresh tokens in HttpOnly cookies.
 8. **Alembic migrations** and **OpenTelemetry** tracing across API and worker.
+
+## Further documentation
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): layers, data flow and how the pieces fit together
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): workflow, conventions and the pull request checklist
+- [`CHANGELOG.md`](CHANGELOG.md)
